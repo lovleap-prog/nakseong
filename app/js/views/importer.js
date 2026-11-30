@@ -8,6 +8,7 @@ import { readXlsx } from '../lib/xlsx-read.js';
 import { putMany, audit, currentUser, isAdmin, list } from '../store.js';
 import { fillOwners, suggestOwner, matchSources, AUTO_FILL_FLOOR, mergeLessons, FIXED_SOURCE } from '../matcher.js';
 import { normalizeActivity, normalizeField, describeChange } from '../lib/notation.js';
+import { rejoinSplitTitles, markDuplicates, dupLabel } from '../importdup.js';
 import { newLesson } from '../model.js';
 import { looksLikeHoliday } from '../lib/holidays.js';
 import { confCls, confLabel } from './staffbox.js';
@@ -60,7 +61,9 @@ export function renderImporter(ctx) {
   const setRows = (rows, source) => {
     // 재량휴업일·개천절 같은 줄은 교육활동이 아니라 학사일정이다.
     // 체크를 꺼 두기만 한다. 지우지 않는 것은, 학교에 따라 그 날 돌봄을 적기도 해서다.
-    st.rows = rows.map((r) => ({ ...r, _include: !looksLikeHoliday(r.title) }));
+    // 쉼표로 갈라진 활동명을 먼저 잇는다. '장애이해, 인권, 학교폭력 예방교육' 이 세 건이 되던 것.
+    const { rows: joined, merged } = rejoinSplitTitles(rows);
+    st.rows = joined.map((r) => ({ ...r, _include: !looksLikeHoliday(r.title) }));
     st.source = source;
     // 업무분장표와 과거 사례로 담당자를 채운다. 확신이 낮으면 제안만 남는다.
     const { filled, hinted, recalled } = fillOwners(st.rows);
@@ -72,6 +75,9 @@ export function renderImporter(ctx) {
       fixes.push(...changes);
       return next;
     });
+    // 앱에 이미 있는 것은 체크를 꺼 둔다. 내보낸 월간 계획을 수합해 다시 올리면
+    // 처음부터 있던 활동이 한 번 더 들어가 두 개씩 서던 것.
+    const dup = markDuplicates(st.rows);
     drawPreview();
     if (!rows.length) { toast('읽어들일 일정을 찾지 못했습니다. 형식을 확인해 주세요.', 'warn'); return; }
     const extra = filled || hinted
@@ -83,7 +89,11 @@ export function renderImporter(ctx) {
     const fixNote = fixes.length
       ? ` 표기 ${fixes.length}곳을 맞췄습니다(${describeChange(fixes[0])}${fixes.length > 1 ? ' 등' : ''}).`
       : '';
-    toast(`${rows.length}건을 읽었습니다.${extra}${back}${fixNote}${offNote} 내용을 확인한 뒤 등록하세요.`, 'ok');
+    const dupNote = dup.inApp || dup.inBatch
+      ? ` ${[dup.inApp ? `앱에 이미 있는 ${dup.inApp}건` : '', dup.inBatch ? `서로 겹친 ${dup.inBatch}건` : ''].filter(Boolean).join(', ')}은 체크를 꺼 두었습니다.`
+      : '';
+    const joinNote = merged ? ` 쉼표로 갈라진 활동명 ${merged}건을 이어 붙였습니다.` : '';
+    toast(`${st.rows.length}건을 읽었습니다.${dupNote}${joinNote}${extra}${back}${fixNote}${offNote} 내용을 확인한 뒤 등록하세요.`, 'ok');
   };
 
   const handleFile = async (file) => {
@@ -106,7 +116,7 @@ export function renderImporter(ctx) {
           setRows(parseFreeText(text, docContext(text)).map((r) => ({ ...r, source: 'text' })), 'text');
         } else {
           const sep = name.endsWith('.tsv') ? '\t' : ',';
-          const grid = text.replace(/^﻿/, '').split(/\r?\n/).filter(Boolean).map((l) => splitCsv(l, sep));
+          const grid = parseCsv(text.replace(/^\uFEFF/, ''), sep);
           setRows(parseTable(grid, docContext(text)).map((r) => ({ ...r, source: 'csv' })), 'csv');
         }
       } else if (name.endsWith('.hwp')) {
@@ -183,7 +193,10 @@ export function renderImporter(ctx) {
           const rows = st.rows.filter((r) => r._include);
           if (!rows.length) return toast('등록할 행을 선택해 주세요.', 'warn');
           if (!asMode && rows.some((r) => !r.date)) return toast('날짜가 빈 행이 있습니다. 채우거나 체크를 해제해 주세요.', 'warn');
-          if (!(await confirmDialog(admin ? `${rows.length}건을 등록할까요?` : `${rows.length}건을 제출할까요? 관리자 승인 뒤에 달력에 반영됩니다.`))) return;
+          const again = rows.filter((r) => r._dup).length;
+          const warnDup = again ? `\n\n그 가운데 ${again}건은 앱에 이미 있는 것과 같습니다. 그래도 함께 올리면 두 개씩 들어갑니다.` : '';
+          if (!(await confirmDialog((admin ? `${rows.length}건을 등록할까요?` : `${rows.length}건을 제출할까요? 관리자 승인 뒤에 달력에 반영됩니다.`) + warnDup,
+            again ? { danger: true, okText: '그래도 올리기' } : {}))) return;
 
           const me = currentUser();
           if (asMode) {
@@ -301,11 +314,18 @@ function activityPreviewTable(rows) {
         h('th', {}, '등록'),
         ...FIELDS.map(([, label]) => h('th', {}, label)),
         h('th', {}, '분류'), h('th', {}, '원문'))),
-      h('tbody', {}, ...rows.map((r) => h('tr', { class: r._include ? '' : 'row-off' },
-        h('td', {}, h('input', {
+      h('tbody', {}, ...rows.map((r) => h('tr', { class: `${r._include ? '' : 'row-off'}${r._dup ? ' row-dup' : ''}` },
+        h('td', { class: 'reg-cell' }, h('input', {
           type: 'checkbox', checked: r._include,
           onChange: (e) => { r._include = e.target.checked; e.target.closest('tr').classList.toggle('row-off', !r._include); },
-        })),
+        }),
+        // 이미 있는 것 — 왜 꺼졌는지, 앱의 것과 무엇이 다른지 그 자리에서 보인다.
+        // 그래도 올려야 하면 체크를 다시 켜면 된다.
+        r._dup
+          ? h('span', { class: 'dup-tag', title: [dupLabel(r._dup), ...r._dup.diffs].join('\n') },
+            r._dup.where === 'app' ? '이미 있음' : '위와 같음',
+            r._dup.diffs.length ? h('small', {}, ` · ${r._dup.diffs.map((x) => x.replace(/\(.*$/, '')).join(', ')}`) : null)
+          : null),
         ...FIELDS.map(([key, , type]) => h('td', {},
           h('input', {
             class: `cell ${!r[key] && key === 'date' ? 'cell-warn' : ''}`, type: type || 'text', value: r[key] || '',
@@ -395,20 +415,34 @@ function guessWeekdays(r) {
   return [...found].filter((i) => i >= 0).sort();
 }
 
-function splitCsv(line, sep) {
-  const out = []; let cur = ''; let q = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
+/**
+ * CSV 를 칸 격자로. 따옴표 안의 줄바꿈은 칸 안의 줄바꿈이다.
+ *
+ * 엑셀은 한 칸에 두 줄을 적으면 CSV 로 저장할 때 그 칸을 따옴표로 감싸고 줄바꿈을
+ * 그대로 둔다. 예전에는 파일을 먼저 줄마다 자르고 나서 따옴표를 봐서, 월간 계획의
+ * '활동 하나,(줄바꿈)활동 둘' 칸이 두 줄로 갈라져 둘째 활동이 사라졌다.
+ */
+function parseCsv(text, sep) {
+  const rows = [];
+  let row = [];
+  let cur = '';
+  let q = false;
+  const endCell = () => { row.push(cur.trim()); cur = ''; };
+  const endRow = () => { endCell(); if (row.some((c) => c !== '')) rows.push(row); row = []; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
     if (q) {
-      if (c === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      if (c === '"' && text[i + 1] === '"') { cur += '"'; i++; }
       else if (c === '"') q = false;
       else cur += c;
     } else if (c === '"') q = true;
-    else if (c === sep) { out.push(cur); cur = ''; }
+    else if (c === sep) endCell();
+    else if (c === '\n') endRow();
+    else if (c === '\r') { /* \r\n 의 \r — 줄 끝은 \n 에서 센다 */ }
     else cur += c;
   }
-  out.push(cur);
-  return out.map((s) => s.trim());
+  if (cur !== '' || row.length) endRow();
+  return rows;
 }
 
 export { today };

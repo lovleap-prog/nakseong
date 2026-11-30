@@ -236,6 +236,16 @@ textarea.input { resize: vertical; line-height: 1.6; }
 .tbl tr:last-child td { border-bottom: none; }
 .tbl-zebra tbody tr:nth-child(even) { background: var(--panel-2); }
 .tbl .row-off { opacity: .45; }
+/* 일괄 올리기 — 앱에 이미 있는 줄. 흐리게 두되 표시는 또렷하게 읽혀야 한다. */
+.tbl .row-dup.row-off { opacity: .6; }
+.tbl .row-dup .reg-cell { white-space: nowrap; }
+.dup-tag {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 700; vertical-align: middle; cursor: help;
+  color: var(--warn); background: var(--warn-bg);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line));
+}
+.dup-tag small { font-weight: 600; }
 .tbl-edit td { padding: 4px 6px; }
 .cell { width: 100%; min-width: 88px; background: var(--panel); color: var(--text); border: 1px solid transparent; border-radius: 5px; padding: 4px 6px; font: inherit; font-size: 13px; }
 .cell:hover { border-color: var(--line); }

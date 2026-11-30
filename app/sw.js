@@ -6,13 +6,13 @@
 //
 // VERSION 은 고칠 때마다 올린다. 올리면 옛 캐시를 통째로 버리고 새로 받는다.
 // 안 올리면 학교 컴퓨터에 낡은 파일이 남아 '내 화면만 다르다' 는 일이 생긴다.
-const VERSION = 'v68';
+const VERSION = 'v69';
 const CACHE = `sam-${VERSION}`;
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css',
   './js/checks.js', './js/clashok.js', './js/config.js', './js/conflict.js', './js/del.js',
-  './js/dragmove.js', './js/lib/acadparse.js', './js/lib/dom.js', './js/lib/fitline.js',
+  './js/dragmove.js', './js/importdup.js', './js/lib/acadparse.js', './js/lib/dom.js', './js/lib/fitline.js',
   './js/lib/formdoc.js', './js/lib/holidays.js', './js/lib/hwpx-read.js', './js/lib/hwpx-write.js',
   './js/lib/neis.js', './js/lib/notation.js', './js/lib/textparse.js', './js/lib/ttparse.js',
   './js/lib/xlsx-read.js', './js/lib/zip.js', './js/links.js', './js/main.js', './js/matcher.js',
