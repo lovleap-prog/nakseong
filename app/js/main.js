@@ -151,7 +151,38 @@ async function boot() {
   }
 
   // 데이터가 바뀌면 화면을 다시 그린다(다른 선생님의 입력이 바로 보인다).
-  on('*', () => render());
+  //
+  // 다만 화면 안의 칸에 글을 치고 있으면 다 칠 때까지 미룬다. 다시 그리면 화면이 통째로
+  // 새로 서서, 치던 칸이 사라지고 커서가 빠지며 화면이 흔들렸다. 시정표 시각처럼 칸마다
+  // 바로 저장하는 곳에서는 숫자 하나 칠 때마다 그랬다. 칸을 떠나면 그때 그린다.
+  // (창(모달) 안은 다시 그려도 건드리지 않으니 여기서 따지지 않는다.)
+  // 칸을 떠날 때 저장되면 그 순간에는 다음 칸에 아직 커서가 없다(Tab 이 옮기는 중이다).
+  // 그때 바로 그리면 '치는 중이 아니다' 로 보여 다음 칸까지 날아갔다. 한 틱 뒤에 본다.
+  // 덤으로 잇달아 오는 저장(칸 여러 개)이 한 번의 그리기로 모인다.
+  let renderLater = null;
+  let renderSoon = false;
+  on('*', () => {
+    if (renderSoon || renderLater) return;
+    renderSoon = true;
+    setTimeout(() => {
+      renderSoon = false;
+      if (!typingInMain()) { render(); return; }
+      deferRender();
+    }, 0);
+  });
+  function deferRender() {
+    if (renderLater) return;
+    renderLater = () => {
+      // 다음 칸으로 옮겨 가면 focusout 이 먼저 오고 포커스는 그 뒤에 옮겨 간다. 한 틱 뒤에 본다.
+      setTimeout(() => {
+        if (!renderLater || typingInMain()) return;
+        document.removeEventListener('focusout', renderLater);
+        renderLater = null;
+        render();
+      }, 0);
+    };
+    document.addEventListener('focusout', renderLater);
+  }
 
   // 앱을 열어 둔 사이에 새로 올라온 것을 그 자리에서 알린다.
   //
@@ -502,6 +533,17 @@ function renderWidget() {
       }, '전체 열기')));
 }
 
+/** 글을 치는 칸(체크칸·고르기 칸은 빼고)에 커서가 있고, 그것이 화면 본문 안인가 */
+const TYPING = 'input:not([type]), input[type=text], input[type=search], input[type=number], '
+  + 'input[type=email], input[type=tel], input[type=url], input[type=time], input[type=date], textarea';
+function typingInMain() {
+  const el = document.activeElement;
+  return !!(el && el.matches && el.matches(TYPING) && el.closest('main.main'));
+}
+
+// 같은 화면을 다시 그릴 때는 보던 자리를 지킨다. 탭이나 날짜가 바뀌면 지키지 않는다.
+let lastView = '';
+
 function render() {
   syncHash();
   if (isWidget) { mount(app, localOnlyBar(), renderWidget()); return; }
@@ -512,7 +554,11 @@ function render() {
   // 주소창이나 예전 바로가기로 관리 탭에 들어온 교사는 일일로 돌려보낸다.
   if (!visibleTabs().some(([k]) => k === state.tab)) { state.tab = 'daily'; syncHash(); }
   const tab = TABS.find(([k]) => k === state.tab) || TABS[0];
+  const view = `${state.tab}|${state.date}`;
+  const y = view === lastView ? window.scrollY : null;
+  lastView = view;
   mount(app, localOnlyBar(), header(), h('main', { class: 'main' }, tab[2](ctx)), memoDock(), bottomNav());
+  if (y != null && Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
 }
 
 // 아래 탭바의 선 그림. 글자만으로는 엄지로 누를 자리가 작다.

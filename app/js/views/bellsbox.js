@@ -17,6 +17,30 @@ const SHORT_PRESET = [
   ['11:20', '11:50'], ['11:55', '12:25'], ['12:30', '13:00'], ['13:05', '13:35'],
 ];
 
+/**
+ * 키보드로 친 시각을 'HH:MM' 으로.
+ *   '0900' · '900' · '9:00' · '9' · '9시' · '9.00' · '오전 9:00'  → '09:00'
+ *   '1:10' · '110' · '오후 1:10'                                    → '13:10'
+ * 학교 시정에서 1~6시는 오후다. 오전 1시에 수업하는 학교는 없다.
+ * 알아볼 수 없으면 null.
+ */
+export function parseClock(raw) {
+  let s = String(raw || '').trim().replace(/\s+/g, '');
+  const pm = /^오후/.test(s);
+  s = s.replace(/^(오전|오후|AM|PM)/i, '').replace(/분$/, '').replace(/시/, ':').replace(/[.;]/g, ':');
+  let h;
+  let m;
+  let x;
+  if ((x = s.match(/^(\d{1,2}):(\d{1,2})$/))) { h = +x[1]; m = +x[2]; }
+  else if ((x = s.match(/^(\d{1,2}):?$/))) { h = +x[1]; m = 0; }
+  else if (/^\d{3,4}$/.test(s)) { h = +s.slice(0, -2); m = +s.slice(-2); }
+  else return null;
+  if (pm && h < 12) h += 12;
+  else if (!pm && h >= 1 && h <= 6) h += 12;
+  if (h > 23 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 export function bellsBox(ctx) {
   const box = h('div', {});
   const redraw = () => draw();
@@ -140,15 +164,32 @@ function bellCard(b, def, redraw, saved) {
 
   const grid = h('div', { class: 'period-rows' },
     ...rows.map(([s, e], i) => {
-      const a = h('input', { class: 'input', type: 'time', value: s });
-      const c = h('input', { class: 'input', type: 'time', value: e });
-      [a, c].forEach((el) => el.addEventListener('change', () => save()));
+      // 시각 고르개(type=time) 대신 숫자를 치는 칸. 고르개는 오전/오후·시·분을 따로 골라야
+      // 해서 키보드로 치기 어려웠고, 칸마다 저장하며 화면이 흔들렸다.
+      // '0900' 처럼 숫자만 치고 Tab·Enter 로 넘어가면 '09:00' 이 된다.
+      const a = clockInput(s);
+      const c = clockInput(e);
+      [a, c].forEach((el) => el.addEventListener('change', () => {
+        const v = parseClock(el.value);
+        if (!v) {
+          toast('시각은 0900 · 9:00 처럼 적어 주세요. 1~6시는 오후로 봅니다.', 'warn');
+          el.value = el.dataset.was;
+          return;
+        }
+        el.value = v;
+        if (v === el.dataset.was) return;
+        el.dataset.was = v;
+        save();
+      }));
       inputs.push([a, c]);
       return h('div', { class: 'period-row' },
         h('span', { class: 'period-label' }, `${i + 1}교시`), a, h('span', {}, '~'), c,
         real && rows.length > 1
           ? h('button', {
             class: 'icon-btn danger', type: 'button', title: `${i + 1}교시 지우기`,
+            // Tab 으로 시각 칸을 죽 넘어갈 때 이 단추에 서지 않는다. 서면 화면이 다시 그려져
+            // 커서가 빠지고, 그 자리에서 Enter 를 치면 교시가 지워진다. 마우스로는 그대로 누른다.
+            tabIndex: -1,
             onClick: () => dropRow(i),
           }, '✕')
           : null);
@@ -189,6 +230,25 @@ function bellCard(b, def, redraw, saved) {
       rows.length ? `1교시 ${rows[0][0]} ~ ${rows.length}교시 ${rows[rows.length - 1][1]}` : ''),
     grid,
     real ? noteIn : null);
+}
+
+/** 시각 칸 하나. Enter 를 치면 다음 칸으로 넘어간다 — 여섯 교시를 죽 치기 좋게. */
+function clockInput(value) {
+  const el = h('input', {
+    class: 'input clock', type: 'text', inputmode: 'numeric', autocomplete: 'off',
+    value, placeholder: '09:00', maxlength: 8, title: '0900 · 9:00 처럼 숫자로 치세요',
+  });
+  el.dataset.was = value;
+  el.addEventListener('focus', () => el.select());
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const all = [...el.closest('.bell-card').querySelectorAll('input.clock')];
+    const next = all[all.indexOf(el) + 1];
+    el.dispatchEvent(new Event('change'));
+    if (next) next.focus(); else el.blur();
+  });
+  return el;
 }
 
 export { fmtMin };
